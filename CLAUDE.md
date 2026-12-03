@@ -61,6 +61,9 @@ CI (`.github/workflows/tests.yml`) runs pytest on PRs and on main.
   `not_shipped`); `inspected_qty_increases` / `report_qty_increase` compare the latest report's
   `quantity_ordered` with the line's qty now ("may need another inspection"). Filter `?status=qty_up`,
   purchasing export sheet "Quantity Changes".
+- Shipped lines still without a QA report (all weeks): `open_no_report_lines` (open, not closed `outstanding_jobs`
+  with no report now) feeds the purchasing sheet "No QA report - all weeks" and the schedule page button
+  `/export/no-qa-report.xlsx` (every role).
 
 ## Conventions
 - Bilingual UI: `tr('中文', 'English')`. Language is fixed by role (`ROLE_LANGUAGE`:

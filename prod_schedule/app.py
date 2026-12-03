@@ -2424,6 +2424,67 @@ def export_purchasing_excel():
                      mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
+def no_qa_report_workbook(lines):
+    """One sheet with every fully shipped line still waiting for its QA report (all weeks)."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    thin = Side(style='thin', color='D0D5DD')
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    columns = [(tr('区域', 'Region'), 13, 'c'), ('DPL', 10, 'c'), ('PO', 11, 'c'), (tr('供应商', 'Supplier'), 10, 'c'),
+               (tr('产品编码', 'Item Code'), 18, 'l'), (tr('描述', 'Description'), 46, 'l'),
+               (tr('数量', 'Qty'), 8, 'c'), (tr('预计完成', 'Est. Completion'), 22, 'c'),
+               (tr('出货（离开排期）', 'Shipped (left the schedule)'), 14, 'c'), (tr('已等天数', 'Days Waiting'), 10, 'c')]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = tr('缺QA报告', 'No QA report')
+    ws.append([c[0] for c in columns])
+    for cell in ws[1]:
+        cell.fill = PatternFill('solid', fgColor='1A3A5C')
+        cell.font = Font(color='FFFFFF', bold=True)
+        cell.border = border
+        cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    ws.row_dimensions[1].height = 30
+    for l in lines:
+        quantity = l['qty']
+        if isinstance(quantity, float) and quantity == int(quantity):
+            quantity = int(quantity)
+        ws.append([_xl_safe(v) for v in (l['region'], l['dpl'], l['po'], l['supplier'], l['item_code'],
+                                         l['description'], quantity, _est_label(l['est']) if l['est'] else '',
+                                         l['shipped_on'], l['days'])])
+    if not lines:
+        ws.append([tr('没有缺 QA 报告的出货行', 'No shipped line is waiting for a QA report')])
+    for i, (_name, width, kind) in enumerate(columns, 1):
+        ws.column_dimensions[get_column_letter(i)].width = width
+        for (cell,) in ws.iter_rows(min_row=2, min_col=i, max_col=i):
+            cell.border = border
+            cell.alignment = (Alignment(horizontal='center', vertical='top') if kind == 'c'
+                              else Alignment(wrap_text=True, vertical='top'))
+    for (cell,) in ws.iter_rows(min_row=2, min_col=10, max_col=10):
+        if isinstance(cell.value, int):
+            cell.font = Font(bold=True, color='B91C1C' if cell.value >= 14 else '1A3A5C')
+    ws.freeze_panes = 'A2'
+    if lines:
+        ws.auto_filter.ref = ws.dimensions
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = '1:1'
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@app.route('/export/no-qa-report.xlsx')
+def export_no_qa_report():
+    """Every fully shipped line, from all weeks, that still has no QA report (regions in schedule order)."""
+    order = {s: i for i, s in enumerate(load_schedule(CURRENT_FILE) or {})}
+    lines = sorted(open_no_report_lines(),
+                   key=lambda l: (order.get(l['region'], 99), l['region'], l['shipped_on'], l['dpl'], l['item_code']))
+    return send_file(io.BytesIO(no_qa_report_workbook(lines)), as_attachment=True,
+                     download_name=f'No QA Report {china_today().isoformat()}.xlsx',
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
 def send_purchasing_email(upload_id=None):
     """E-mail the purchasing comparison to the purchasing addresses. Returns (ok, message)."""
     recipients = _email_list(load_config().get('purchasing_emails', ''))

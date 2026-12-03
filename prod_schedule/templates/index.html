@@ -153,6 +153,10 @@ tbody tr.row-qa-warn.row-vtrust-warn td { background: #fde8e8 !important; }
     <a href="{{ url_for('export_comparison_excel') }}" class="btn btn-outline btn-sm">
       {{ tr('导出对比 Excel', 'Export comparison Excel') }}
     </a>
+    <a href="{{ url_for('export_no_qa_report') }}" class="btn btn-outline btn-sm"
+       title="{{ tr('所有区域、所有周：已全部出货但到今天还没有 QA 报告的行', 'All regions, all weeks: fully shipped lines that still have no QA report today') }}">
+      &#9888; {{ tr('导出全部缺 QA 报告', 'Export all missing QA reports') }}
+    </a>
     {% if g.is_admin and purchasing_versions|length > 1 %}
     <form method="GET" action="{{ url_for('export_purchasing_excel') }}" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"
           title="{{ tr('对比所选的两个排期：已发货、日期变化、新增、地区转移（不含价格）', 'Compares the two chosen schedules: shipped, date changes, new lines, region moves (no prices)') }}">

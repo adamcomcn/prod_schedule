@@ -180,6 +180,39 @@ class PurchasingExportTests(unittest.TestCase):
         empty = self.sheets(app.purchasing_export()[0])['No QA report - all weeks']
         self.assertEqual(empty[1][0], 'No shipped line is waiting for a QA report')
 
+    def test_no_qa_report_button_exports_every_open_line(self):
+        with db_conn() as conn:
+            for key, sheet, dpl, item, shipped, completed, closed in (
+                    ('QLD|PO-9|OLD0001', 'QLD', 'DPL9', 'OLD0001', '2026-09-20 16:00:00', 0, 0),
+                    ('MELBOURNE|PO-1|RSV0100', 'MELBOURNE', 'DPL1', 'RSV0100', '2026-10-08 16:00:00', 0, 0),
+                    ('QLD|PO-10|DONE001', 'QLD', 'DPL10', 'DONE001', '2026-09-20 16:00:00', 1, 0),
+                    ('QLD|PO-11|SHUT001', 'QLD', 'DPL11', 'SHUT001', '2026-09-20 16:00:00', 0, 1)):
+                conn.execute('INSERT INTO outstanding_jobs (job_key, sheet, order_number, item_code, item_desc, '
+                             'supplier, quantity, est_completion, shipped_at, completed, closed) '
+                             'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                             (key, sheet, dpl, item, '=cmd ' + item, 'JS', '6', '2026/9/1', shipped, completed, closed))
+        for name in ('boss', 'hq1', 'yu'):                       # every role that sees the schedule page
+            user = self.client(name)
+            self.assertIn('/export/no-qa-report.xlsx', user.get('/').get_data(as_text=True))
+            with mock.patch.object(app, 'china_today', return_value=__import__('datetime').date(2026, 10, 9)):
+                r = user.get('/export/no-qa-report.xlsx')
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('No QA Report 2026-10-09.xlsx', r.headers['Content-Disposition'])
+            rows = [list(row) for row in openpyxl.load_workbook(io.BytesIO(r.data)).active.iter_rows(values_only=True)]
+            self.assertEqual(len(rows), 3)                       # header + two open lines
+            self.assertEqual(rows[1][:3], ['MELBOURNE', 'DPL1', 'PO-1'])   # schedule order: MELBOURNE first
+            self.assertEqual(rows[1][6], 6)
+            self.assertEqual(rows[1][8:], ['2026-10-08', 1])
+            self.assertEqual(rows[2][:3], ['QLD', 'DPL9', 'PO-9'])
+            self.assertEqual(rows[2][9], 19)
+            self.assertFalse(str(rows[1][5]).startswith('='))    # formula-injection guard
+        self.assertEqual(app.app.test_client().get('/export/no-qa-report.xlsx').status_code, 302)
+        with db_conn() as conn:
+            conn.execute('DELETE FROM outstanding_jobs')
+        rows = list(openpyxl.load_workbook(io.BytesIO(self.client('boss').get('/export/no-qa-report.xlsx').data))
+                    .active.iter_rows(values_only=True))
+        self.assertIn(rows[1][0], ('No shipped line is waiting for a QA report', '没有缺 QA 报告的出货行'))
+
     def test_earlier_upload_compares_with_the_one_before_it(self):
         third = os.path.join(app.HISTORY_DIR, '20261015-080000-000000')
         os.makedirs(third)
