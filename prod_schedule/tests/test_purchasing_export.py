@@ -60,6 +60,7 @@ class PurchasingExportTests(unittest.TestCase):
         app.save_json(app.INSPECTIONS_CACHE, {'MELBOURNE|PO-2|ES0300': [{'result': 'Pass'}]})
         with db_conn() as conn:
             conn.execute('DELETE FROM users')
+            conn.execute('DELETE FROM outstanding_jobs')
             for name, role in (('boss', 'admin'), ('hq1', 'hq'), ('yu', 'inspector')):
                 conn.execute('INSERT INTO users (username,password_hash,role) VALUES (?,?,?)',
                              (name, generate_password_hash('x' * 12), role))
@@ -101,8 +102,8 @@ class PurchasingExportTests(unittest.TestCase):
             data, filename, _ch, upload = app.purchasing_export()
         self.assertEqual(filename, 'Comparison Sheet 2026-10-09.xlsx')            # export day, not upload day
         s = self.sheets(data)
-        self.assertEqual(list(s), ['Summary', 'Shipped', 'Shipped without a QA report', 'Quantity Changes', 'Date Changes',
-                                   'New Lines', 'Region Moves'])
+        self.assertEqual(list(s), ['Summary', 'Shipped', 'Shipped without a QA report', 'No QA report - all weeks',
+                                   'Quantity Changes', 'Date Changes', 'New Lines', 'Region Moves'])
         flat = str(s)
         self.assertFalse(any('一' <= ch <= '鿿' for ch in flat), 'English only')
         self.assertNotIn('99', flat.replace('2026', ''))          # unit price never exported
@@ -140,6 +141,44 @@ class PurchasingExportTests(unittest.TestCase):
         self.assertEqual((dc[1][9], dc[1][10]), ('+6', 'Delayed 6 d'))
         self.assertEqual((dc[2][9], dc[2][13]), ('-3', '+4'))
         self.assertEqual(s['Region Moves'][1][:3], ['DPL6', 'PO-6', 'XM'])
+
+    def test_all_weeks_sheet_lists_every_shipped_line_still_without_a_report(self):
+        rows = (('MELBOURNE|PO-1|RSV0100', 'MELBOURNE', 'DPL1', 'RSV0100', '10', '2026-10-08 16:00:00', 0, 0),
+                ('QLD|PO-9|OLD0001', 'QLD', 'DPL9', 'OLD0001', '4', '2026-09-20 16:00:00', 0, 0),      # earlier week
+                ('QLD|PO-10|DONE001', 'QLD', 'DPL10', 'DONE001', '2', '2026-09-20 16:00:00', 1, 0),    # report in
+                ('QLD|PO-11|SHUT001', 'QLD', 'DPL11', 'SHUT001', '3', '2026-09-20 16:00:00', 0, 1),    # closed
+                ('FIJI|PO-12|LATE001', 'FIJI', 'DPL12', 'LATE001', '5', '2026-10-01 16:00:00', 0, 0))  # report now
+        with db_conn() as conn:
+            for key, sheet, dpl, item, quantity, shipped, completed, closed in rows:
+                conn.execute('INSERT INTO outstanding_jobs (job_key, sheet, order_number, item_code, item_desc, '
+                             'supplier, quantity, est_completion, shipped_at, completed, closed) '
+                             'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                             (key, sheet, dpl, item, 'Desc ' + item, 'JS', quantity, '2026/9/1', shipped,
+                              completed, closed))
+        cache = app.load_json(app.INSPECTIONS_CACHE, {})
+        cache['FIJI|PO-12|LATE001'] = [{'result': 'Pass'}]
+        app.save_json(app.INSPECTIONS_CACHE, cache)
+        with mock.patch.object(app, 'china_today', return_value=__import__('datetime').date(2026, 10, 9)):
+            data, _name, changes, _upload = app.purchasing_export()
+        self.assertEqual([l['key'] for l in changes['open_no_report']],
+                         ['MELBOURNE|PO-1|RSV0100', 'QLD|PO-9|OLD0001'])
+        s = self.sheets(data)
+        sheet = s['No QA report - all weeks']
+        self.assertEqual(sheet[0][-3:], ['Shipped (left the schedule)', 'Days Waiting', 'In This Comparison'])
+        self.assertEqual(sheet[1][:3], ['MELBOURNE', 'DPL1', 'PO-1'])
+        self.assertEqual(sheet[1][6], 10)
+        self.assertEqual(sheet[1][8:], ['2026-10-08', 1, 'Yes'])          # shipped in this comparison
+        self.assertEqual(sheet[2][:3], ['QLD', 'DPL9', 'PO-9'])
+        self.assertEqual(sheet[2][8:], ['2026-09-20', 19, None])          # from an earlier week
+        counts = {r[0]: r[1] for r in s['Summary'] if r and isinstance(r[1], int)}
+        self.assertEqual(counts['Still no QA report (all weeks, as of today)'], 2)
+        wb = openpyxl.load_workbook(io.BytesIO(data))
+        self.assertEqual(wb['No QA report - all weeks'].cell(3, 10).font.color.rgb[-6:], 'B91C1C')   # 19 days
+        self.assertEqual(wb['No QA report - all weeks'].cell(2, 10).font.color.rgb[-6:], '1A3A5C')   # 1 day
+        with db_conn() as conn:
+            conn.execute('DELETE FROM outstanding_jobs')
+        empty = self.sheets(app.purchasing_export()[0])['No QA report - all weeks']
+        self.assertEqual(empty[1][0], 'No shipped line is waiting for a QA report')
 
     def test_earlier_upload_compares_with_the_one_before_it(self):
         third = os.path.join(app.HISTORY_DIR, '20261015-080000-000000')

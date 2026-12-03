@@ -1944,6 +1944,35 @@ def _date_shift(old, new):
     return None, 'Remark changed'
 
 
+def open_no_report_lines(inspections=None):
+    """Every fully shipped line still waiting for its QA report, from all weeks, as of now:
+    the schedule page's 'fully shipped, missing QA BRT report' list (lines an admin closed
+    without a report are left out)."""
+    if inspections is None:
+        inspections = SharedReports(load_inspections())
+    today = china_today()
+    with db_conn() as conn:
+        rows = conn.execute('SELECT * FROM outstanding_jobs WHERE completed=0 AND IFNULL(closed, 0)=0 '
+                            'ORDER BY shipped_at, id').fetchall()
+    lines = []
+    for r in rows:
+        if inspections.get(r['job_key']):
+            continue                                  # report came in, list not refreshed yet
+        parts = r['job_key'].split('|')
+        shipped = (r['shipped_at'] or '')[:10]
+        try:
+            days = (today - date.fromisoformat(shipped)).days
+        except ValueError:
+            days = None
+        quantity = _parse_qty(r['quantity'])
+        lines.append({'key': r['job_key'], 'region': r['sheet'], 'dpl': r['order_number'] or '',
+                      'po': parts[1] if len(parts) > 2 else '', 'supplier': r['supplier'] or '',
+                      'item_code': r['item_code'] or '', 'description': r['item_desc'] or '',
+                      'qty': quantity if quantity is not None else (r['quantity'] or ''),
+                      'est': r['est_completion'] or '', 'shipped_on': shipped, 'days': days})
+    return lines
+
+
 def purchasing_changes(before, after, inspections=None):
     """Changes between two saved schedules, as lists of rows for the export.
     Shipped lines carry has_report: is there an inspection report (QA BRT) now."""
@@ -2013,7 +2042,10 @@ def purchasing_changes(before, after, inspections=None):
             note = (f'Last inspection report was for {_qty_text(then)}: the extra quantity may need another inspection'
                     if then is not None and a > then else '')
             qty_up.append(dict(new[key], before=b, after=a, added=a - b, has_report=bool(records), note=note))
+    open_lines = sorted(open_no_report_lines(inspections),
+                        key=lambda l: (region_order.get(l['region'], 99), l['shipped_on'], l['dpl'], l['item_code']))
     return {'shipped': sorted(shipped, key=lambda l: (l['type'] != 'Fully shipped', order(l))),
+            'open_no_report': open_lines,
             'qty_up': sorted(qty_up, key=order),
             'date_changes': sorted(date_changes, key=lambda l: (-(l['est_days'] if l['est_days'] is not None
                                                                   else l['ship_days'] or -10 ** 6), order(l))),
@@ -2141,8 +2173,8 @@ def _upload_label(upload):
 
 
 def purchasing_workbook(changes, before_label, after_label):
-    """Readable workbook: Summary, Shipped, Shipped without a QA report, Quantity Changes,
-    Date Changes, New Lines, Region Moves."""
+    """Readable workbook: Summary, Shipped, Shipped without a QA report, No QA report - all weeks,
+    Quantity Changes, Date Changes, New Lines, Region Moves."""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     navy, white = PatternFill('solid', fgColor='1A3A5C'), Font(color='FFFFFF', bold=True)
@@ -2226,6 +2258,22 @@ def purchasing_workbook(changes, before_label, after_label):
     if no_report:
         ws.sheet_properties.tabColor = 'B91C1C'
 
+    open_lines = changes.get('open_no_report', [])
+    this_time = {l['key'] for l in no_report if l['type'] == 'Fully shipped'}
+    ws = table('No QA report - all weeks', [('Region', 13, 'c'), ('DPL', 10, 'c'), ('PO', 11, 'c'), ('Supplier', 10, 'c'),
+                                            ('Item Code', 18, 'l'), ('Description', 46, 'l'), ('Qty', 8, 'c'),
+                                            ('Est. Completion', 22, 'c'), ('Shipped (left the schedule)', 14, 'c'),
+                                            ('Days Waiting', 10, 'c'), ('In This Comparison', 12, 'c')],
+               [(l['region'], l['dpl'], l['po'], l['supplier'], l['item_code'], l['description'],
+                 qty(l['qty']) if isinstance(l['qty'], (int, float)) else l['qty'], day(l['est']), l['shipped_on'],
+                 l['days'], 'Yes' if l['key'] in this_time else '') for l in open_lines],
+               empty='No shipped line is waiting for a QA report')
+    for (cell,) in ws.iter_rows(min_row=2, min_col=10, max_col=10):
+        if isinstance(cell.value, int):
+            cell.font = Font(bold=True, color='B91C1C' if cell.value >= 14 else '1A3A5C')
+    if open_lines:
+        ws.sheet_properties.tabColor = 'B91C1C'
+
     ws = table('Quantity Changes', [('Region', 13, 'c'), ('DPL', 10, 'c'), ('PO', 11, 'c'), ('Supplier', 10, 'c'),
                                     ('Item Code', 18, 'l'), ('Description', 40, 'l'),
                                     ('Previous Qty', 11, 'c'), ('Current Qty', 11, 'c'), ('Added', 9, 'c'),
@@ -2289,6 +2337,7 @@ def purchasing_workbook(changes, before_label, after_label):
                 ('Partially shipped (quantity went down)', len(partly), 'Shipped'),
                 ('Quantity increased', len(changes.get('qty_up', [])), 'Quantity Changes'),
                 ('Shipped without a QA report', len(no_report), 'Shipped without a QA report'),
+                ('Still no QA report (all weeks, as of today)', len(open_lines), 'No QA report - all weeks'),
                 ('Est. completion delayed', delayed, 'Date Changes'),
                 ('Est. completion earlier', earlier, 'Date Changes'),
                 ('Other date / remark changes', len(changes['date_changes']) - delayed - earlier, 'Date Changes'),
@@ -2317,6 +2366,9 @@ def purchasing_workbook(changes, before_label, after_label):
              '• A line that is no longer in the new schedule has fully shipped.',
              '• A lower quantity means part of the line has shipped.',
              '• Shipped lines with no QA report are also listed on their own sheet, ' + 'Shipped without a QA report' + '.',
+             '• ' + 'No QA report - all weeks' + ' lists every fully shipped line, from any week, that still has no QA report '
+             'today (until the report is uploaded or an admin closes the line); Days Waiting counts from when it '
+             'left the schedule, red from 14 days.',
              '• A higher quantity is listed under Quantity Changes; if the line was already inspected '
              'for less, the extra pieces may need another inspection.',
              '• Days: + = later than before (delayed, red), − = earlier (green).',
