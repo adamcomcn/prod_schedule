@@ -101,7 +101,8 @@ class PurchasingExportTests(unittest.TestCase):
             data, filename, _ch, upload = app.purchasing_export()
         self.assertEqual(filename, 'Comparison Sheet 2026-10-09.xlsx')            # export day, not upload day
         s = self.sheets(data)
-        self.assertEqual(list(s), ['Summary', 'Shipped', 'Quantity Changes', 'Date Changes', 'New Lines', 'Region Moves'])
+        self.assertEqual(list(s), ['Summary', 'Shipped', 'Shipped without a QA report', 'Quantity Changes', 'Date Changes',
+                                   'New Lines', 'Region Moves'])
         flat = str(s)
         self.assertFalse(any('一' <= ch <= '鿿' for ch in flat), 'English only')
         self.assertNotIn('99', flat.replace('2026', ''))          # unit price never exported
@@ -120,6 +121,18 @@ class PurchasingExportTests(unittest.TestCase):
         self.assertEqual(s['Shipped'][0][10], 'QA Report')
         self.assertEqual([r[10] for r in s['Shipped'][1:]], ['No', 'Yes'])     # RSV0100 has no report
         self.assertEqual(counts['Shipped without a QA report'], 1)
+        sheet_of = {r[0]: r[2] for r in summary if r and len(r) > 2 and isinstance(r[1], int)}
+        self.assertEqual(sheet_of['Shipped without a QA report'], 'Shipped without a QA report')
+        no_qa = s['Shipped without a QA report']
+        self.assertEqual(no_qa[0][:3], ['Type', 'Region', 'DPL'])
+        self.assertNotIn('QA Report', no_qa[0])
+        self.assertEqual(len(no_qa), 2)                                          # header + the one line
+        self.assertEqual(no_qa[1][:3], [r for r in s['Shipped'][1:] if r[10] == 'No'][0][:3])
+        by_region = next(i for i, r in enumerate(summary) if r and r[0] == 'By region')
+        self.assertEqual(summary[by_region][3], 'No QA report')
+        self.assertEqual(sum(r[3] for r in summary[by_region + 1:] if r and isinstance(r[3], int)), 1)
+        tab = openpyxl.load_workbook(io.BytesIO(data))['Shipped without a QA report'].sheet_properties.tabColor
+        self.assertEqual(tab.rgb[-6:], 'B91C1C')
         red = openpyxl.load_workbook(io.BytesIO(data))['Shipped'].cell(2, 11)
         self.assertEqual(red.font.color.rgb[-6:], 'B91C1C')
         dc = s['Date Changes']

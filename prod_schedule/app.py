@@ -2141,7 +2141,8 @@ def _upload_label(upload):
 
 
 def purchasing_workbook(changes, before_label, after_label):
-    """Readable workbook: Summary, Shipped, Date Changes, New Lines, Region Moves."""
+    """Readable workbook: Summary, Shipped, Shipped without a QA report, Quantity Changes,
+    Date Changes, New Lines, Region Moves."""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     navy, white = PatternFill('solid', fgColor='1A3A5C'), Font(color='FFFFFF', bold=True)
@@ -2209,6 +2210,22 @@ def purchasing_workbook(changes, before_label, after_label):
             cell.font = Font(bold=True, color='B91C1C')
             cell.fill = PatternFill('solid', fgColor='FEE2E2')
 
+    no_report = [l for l in changes['shipped'] if not l.get('has_report')]
+    ws = table('Shipped without a QA report', [('Type', 17, 'c'), ('Region', 13, 'c'), ('DPL', 10, 'c'), ('PO', 11, 'c'),
+                                               ('Supplier', 10, 'c'), ('Item Code', 18, 'l'), ('Description', 46, 'l'),
+                                               ('Previous Qty', 11, 'c'), ('Current Qty', 11, 'c'),
+                                               ('Shipped Qty', 11, 'c'), ('Est. Completion (previous)', 22, 'c')],
+               [(l['type'], l['region'], l['dpl'], l['po'], l['supplier'], l['item_code'], l['description'],
+                 qty(l['before']), qty(l['after']), qty(l['shipped']), day(l['est'])) for l in no_report],
+               empty='Every shipped line has a QA report')
+    for (cell,) in ws.iter_rows(min_row=2, max_col=1):
+        if cell.value in fills:
+            cell.fill = fills[cell.value]
+    for (cell,) in ws.iter_rows(min_row=2, min_col=10, max_col=10):
+        cell.font = Font(bold=True, color='B91C1C')
+    if no_report:
+        ws.sheet_properties.tabColor = 'B91C1C'
+
     ws = table('Quantity Changes', [('Region', 13, 'c'), ('DPL', 10, 'c'), ('PO', 11, 'c'), ('Supplier', 10, 'c'),
                                     ('Item Code', 18, 'l'), ('Description', 40, 'l'),
                                     ('Previous Qty', 11, 'c'), ('Current Qty', 11, 'c'), ('Added', 9, 'c'),
@@ -2271,8 +2288,7 @@ def purchasing_workbook(changes, before_label, after_label):
     for row in (('Fully shipped (line left the schedule)', len(fully), 'Shipped'),
                 ('Partially shipped (quantity went down)', len(partly), 'Shipped'),
                 ('Quantity increased', len(changes.get('qty_up', [])), 'Quantity Changes'),
-                ('Shipped without a QA report', sum(1 for l in changes['shipped'] if not l.get('has_report')),
-                 'Shipped (QA Report = No)'),
+                ('Shipped without a QA report', len(no_report), 'Shipped without a QA report'),
                 ('Est. completion delayed', delayed, 'Date Changes'),
                 ('Est. completion earlier', earlier, 'Date Changes'),
                 ('Other date / remark changes', len(changes['date_changes']) - delayed - earlier, 'Date Changes'),
@@ -2280,10 +2296,11 @@ def purchasing_workbook(changes, before_label, after_label):
                 ('Moved to another region', len(changes['moves']), 'Region Moves')):
         summary.append(list(row))
     summary.append([])
-    summary.append(['By region', 'Fully shipped', 'Partially shipped', 'Date changes', 'New lines'])
+    summary.append(['By region', 'Fully shipped', 'Partially shipped', 'No QA report', 'Date changes', 'New lines'])
     region_head = summary.max_row
     for region in changes['regions']:
         counts = (sum(1 for l in fully if l['region'] == region), sum(1 for l in partly if l['region'] == region),
+                  sum(1 for l in no_report if l['region'] == region),
                   sum(1 for l in changes['date_changes'] if l['region'] == region),
                   sum(1 for l in changes['new'] if l['region'] == region))
         if any(counts):
@@ -2299,6 +2316,7 @@ def purchasing_workbook(changes, before_label, after_label):
     notes = ('How to read',
              '• A line that is no longer in the new schedule has fully shipped.',
              '• A lower quantity means part of the line has shipped.',
+             '• Shipped lines with no QA report are also listed on their own sheet, ' + 'Shipped without a QA report' + '.',
              '• A higher quantity is listed under Quantity Changes; if the line was already inspected '
              'for less, the extra pieces may need another inspection.',
              '• Days: + = later than before (delayed, red), − = earlier (green).',
